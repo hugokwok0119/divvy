@@ -6,7 +6,7 @@ import { households, householdMembers } from '../../worker/db/schema';
 import { ScopedRepository } from '../../worker/lib/scope';
 import { createAuth } from '../../worker/auth';
 import workerApp, { type Env } from '../../worker/index';
-import { validateRosterInput } from '../../worker/lib/validate';
+import { validateRosterInput, validateConfirmBulk, MAX_BULK_BATCH } from '../../worker/lib/validate';
 
 const db = () => drizzle(env.DB);
 const repo = () => new ScopedRepository(db(), 'h1');
@@ -261,5 +261,65 @@ describe('validateRosterInput', () => {
     const { value, fields } = validateRosterInput(body);
     expect(value).toBeNull();
     expect(fields.in).toEqual(expect.any(String));
+  });
+});
+
+describe('validateConfirmBulk', () => {
+  const roster = ['m1', 'm2'];
+  const tx = (id: string, date = '2024-06-09') => ({
+    id, date, store: 'Corner Shop', amountCents: 1200, category: 'Groceries',
+    payerId: 'm1', cardId: null, splitType: 'equal', splitRule: null,
+  });
+  const item = (id: string, transactionId: string, revision: unknown = 1) =>
+    ({ id, revision, transactionId, transaction: tx(transactionId) });
+
+  it('rejects a non-object body', () => {
+    const { items, fields } = validateConfirmBulk('nope', roster);
+    expect(items).toBeNull();
+    expect(fields._body).toEqual(expect.any(String));
+  });
+
+  it('rejects items that are not an array', () => {
+    expect(validateConfirmBulk({ items: 'x' }, roster).fields.items).toBe('Expected an array');
+  });
+
+  it('rejects an empty array', () => {
+    expect(validateConfirmBulk({ items: [] }, roster).fields.items).toBe('Must not be empty');
+  });
+
+  it('rejects a batch over the limit', () => {
+    const items = Array.from({ length: MAX_BULK_BATCH + 1 }, (_, i) => item(`q${i}`, `t${i}`));
+    expect(validateConfirmBulk({ items }, roster).fields.items).toBe(`Exceeds maximum batch size of ${MAX_BULK_BATCH}`);
+  });
+
+  it('keys a missing id by its index', () => {
+    const { items, fields } = validateConfirmBulk({ items: [item('q1', 't1'), { ...item('q2', 't2'), id: undefined }] }, roster);
+    expect(items).toBeNull();
+    expect(fields['items[1].id']).toEqual(expect.any(String));
+  });
+
+  it('rejects a bad revision', () => {
+    expect(validateConfirmBulk({ items: [item('q1', 't1', 0)] }, roster).fields['items[0].revision'])
+      .toBe('Expected expense revision');
+  });
+
+  it('runs transaction validation on each item', () => {
+    const bad = { ...item('q1', 't1'), transaction: tx('t1', '2024-02-30') };
+    expect(validateConfirmBulk({ items: [bad] }, roster).fields['items[0].date']).toBe('Expected YYYY-MM-DD');
+  });
+
+  it.each([
+    ['expense ids', [item('q1', 't1'), item('q1', 't2')]],
+    ['transaction ids', [item('q1', 't1'), item('q2', 't1')]],
+  ])('rejects repeated %s', (_label, items) => {
+    const result = validateConfirmBulk({ items }, roster);
+    expect(result.items).toBeNull();
+    expect(result.fields.items).toBe('Expected unique expenses and transaction ids');
+  });
+
+  it('returns parsed items for a valid body', () => {
+    const { items, fields } = validateConfirmBulk({ items: [item(' q1 ', 't1', 3)] }, roster);
+    expect(fields).toEqual({});
+    expect(items).toEqual([{ queueId: 'q1', revision: 3, transactionId: 't1', transaction: expect.objectContaining({ id: 't1', date: '2024-06-09', amountCents: 1200 }) }]);
   });
 });

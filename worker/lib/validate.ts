@@ -495,6 +495,48 @@ export function validateConfirmBody(
   return { value: { transactionId: transactionId!, transaction: body.transaction }, fields: {} };
 }
 
+type ConfirmBulkItem = { queueId: string; revision: number; transactionId: string; transaction: TxInputLike };
+
+/** Body of POST /api/queue/confirm-bulk: each item gets the checks of POST /api/queue/:id/confirm. */
+export function validateConfirmBulk(body: unknown, roster: string[]): { items: ConfirmBulkItem[] | null; fields: Fields } {
+  if (!isPlainObject(body)) {
+    return { items: null, fields: { _body: 'Expected a JSON object with an items array' } };
+  }
+  const { items } = body;
+  if (!Array.isArray(items)) return { items: null, fields: { items: 'Expected an array' } };
+  if (items.length === 0) return { items: null, fields: { items: 'Must not be empty' } };
+  if (items.length > MAX_BULK_BATCH) {
+    return { items: null, fields: { items: `Exceeds maximum batch size of ${MAX_BULK_BATCH}` } };
+  }
+
+  const fields: Fields = {};
+  const parsed: ConfirmBulkItem[] = [];
+  items.forEach((raw, i) => {
+    const item = isPlainObject(raw) ? raw : {};
+    const confirm = validateConfirmBody(raw);
+    const tx = confirm.value && validateTxInput(confirm.value.transaction, roster);
+    // Item-level keys go last so they win over the transaction's own `id` key.
+    const itemFields: Fields = { ...tx?.fields, ...confirm.fields };
+    const queueId = trimmedString(item.id, ID_MAX_LEN);
+    if (queueId === null) itemFields.id = 'Expected a non-empty string';
+    if (!expectedRevision(item.revision)) itemFields.revision = 'Expected expense revision';
+    if (Object.keys(itemFields).length === 0 && confirm.value && tx?.value) {
+      parsed.push({ queueId: queueId!, revision: item.revision as number, transactionId: confirm.value.transactionId, transaction: tx.value });
+    } else {
+      for (const [k, v] of Object.entries(itemFields)) fields[`items[${i}].${k}`] = v;
+    }
+  });
+  if (Object.keys(fields).length > 0) return { items: null, fields };
+
+  const queueIds = new Set(parsed.map((p) => p.queueId));
+  const transactionIds = new Set(parsed.map((p) => p.transactionId));
+  if (queueIds.size !== parsed.length || transactionIds.size !== parsed.length) {
+    return { items: null, fields: { items: 'Expected unique expenses and transaction ids' } };
+  }
+
+  return { items: parsed, fields: {} };
+}
+
 function sortOrderError(body: Record<string, unknown>): string | null {
   if (!('sortOrder' in body) || body.sortOrder === undefined) return null;
   return typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
