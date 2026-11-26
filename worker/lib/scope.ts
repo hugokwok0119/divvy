@@ -1030,19 +1030,8 @@ export class ScopedRepository {
     const selectedQueue = sql`${queueTable.id} in (select value from json_each(${JSON.stringify(queueIds)}))`;
     const selectedTransactions = and(eq(transactions.householdId, this.householdId),
       sql`${transactions.id} in (select value from json_each(${JSON.stringify(transactionIds)}))`);
-    // A retry matches the events its first attempt wrote, as transitionRetry does for one row.
-    const approvals = await this.db.select().from(expenseHistory).where(and(eq(expenseHistory.householdId, this.householdId),
-      eq(expenseHistory.eventType, 'approved'), sql`${expenseHistory.sourceRowId} in (select value from json_each(${JSON.stringify(queueIds)}))`));
-    const retried = items.map(item => approvals.find(event => event.sourceRowId === item.queueId
-      && event.targetRowId === item.transactionId && event.revision === item.revision + 1));
-    if (retried.some(Boolean)) {
-      const rows = await this.db.select().from(transactions).where(selectedTransactions);
-      return retried.map((event) => {
-        const row = rows.find(row => row.id === event?.targetRowId);
-        if (!event || !row || row.expenseId !== event.expenseId || row.revision !== event.revision || row.deletedAt !== null) this.bulkConflict();
-        return row;
-      });
-    }
+    const retry = await this.bulkRetry(items, selectedTransactions);
+    if (retry) return retry;
     const rows = await this.db.select().from(queueTable).where(and(eq(queueTable.householdId, this.householdId), selectedQueue));
     const selected = items.map((item) => {
       const row = rows.find(row => row.id === item.queueId);
@@ -1067,8 +1056,24 @@ export class ScopedRepository {
       this.db.select().from(transactions).where(and(selectedTransactions, gate)),
     ] as never) as unknown as Array<D1Result | Array<typeof transactions.$inferSelect>>;
     const saved = results[results.length - 1] as Array<typeof transactions.$inferSelect>;
-    if (saved.length !== items.length) this.bulkConflict();
+    // An overlapping retry loses the guard to its first attempt; return that attempt's rows as confirmQueueItem does.
+    if (saved.length !== items.length) return await this.bulkRetry(items, selectedTransactions) ?? this.bulkConflict();
     return transactionIds.map(id => saved.find(row => row.id === id)!);
+  }
+
+  /** A retry matches the events its first attempt wrote, as transitionRetry does for one row; a partial match is a conflict. */
+  private async bulkRetry(items: BulkConfirmItem[], selectedTransactions: SQL | undefined) {
+    const approvals = await this.db.select().from(expenseHistory).where(and(eq(expenseHistory.householdId, this.householdId),
+      eq(expenseHistory.eventType, 'approved'), sql`${expenseHistory.sourceRowId} in (select value from json_each(${JSON.stringify(items.map(item => item.queueId))}))`));
+    const retried = items.map(item => approvals.find(event => event.sourceRowId === item.queueId
+      && event.targetRowId === item.transactionId && event.revision === item.revision + 1));
+    if (!retried.some(Boolean)) return null;
+    const rows = await this.db.select().from(transactions).where(selectedTransactions);
+    return retried.map((event) => {
+      const row = rows.find(row => row.id === event?.targetRowId);
+      if (!event || !row || row.expenseId !== event.expenseId || row.revision !== event.revision || row.deletedAt !== null) this.bulkConflict();
+      return row;
+    });
   }
 
   private async approvedValues(current: typeof queueTable.$inferSelect, input: TxInput, transactionId: string,

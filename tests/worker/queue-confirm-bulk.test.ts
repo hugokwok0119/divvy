@@ -83,6 +83,14 @@ describe('confirmQueueItems', () => {
     expect(await approvedEvents()).toHaveLength(3);
   });
 
+  it('overlapping retry returns the same transactions', async () => {
+    const items = [item(1), item(2), item(3)];
+    // Both requests read before either batch runs, so the second loses the guard and must re-check.
+    const [first, second] = await Promise.all([repo().confirmQueueItems(items), repo().confirmQueueItems(items)]);
+    expect(second.map(({ id, revision }) => ({ id, revision }))).toEqual(first.map(({ id, revision }) => ({ id, revision })));
+    expect(await approvedEvents()).toHaveLength(3);
+  });
+
   it('partial retry is refused', async () => {
     await repo().confirmQueueItem('q1', 't1', input('t1'), 1);
     await expect(repo().confirmQueueItems([item(1), item(2)])).rejects.toMatchObject({ status: 409, message: STALE });
