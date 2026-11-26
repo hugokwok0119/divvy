@@ -130,6 +130,22 @@ async function runScript(send: Send) {
   await step('delete', 'DELETE', '/api/queue/q2', { revision: 1 });
   await step('delete-bulk', 'POST', '/api/queue/delete-bulk', { ids: ['q5', 'q6'], revisions: { q5: 1, q6: 1 } });
   await step('re-import a deleted id', 'POST', '/api/queue/bulk', { items: [item('q2')] });
+  await step('bulk import for approval', 'POST', '/api/queue/bulk', { items: [
+    item('q7', { date: '2026-10-08', store: 'Fernleaf Books', amountCents: 1999, category: 'Shopping' }),
+    item('q8', { date: '2026-10-09', store: 'Pebble Laundry', amountCents: 700, category: 'Other', payerId: 'm2' }),
+  ] });
+  const bulk = (label: string, revisions: [number, number], over: Record<string, unknown> = {}) =>
+    step(label, 'POST', '/api/queue/confirm-bulk', { items: [
+      { id: 'q7', revision: revisions[0], transactionId: 'tx-q7', transaction: { id: 'tx-q7', date: '2026-10-08',
+        store: 'Fernleaf Books', amountCents: 1999, category: 'Shopping', payerId: 'm1', cardId: 'c1', splitType: 'equal',
+        splitRule: null, ...over } },
+      { id: 'q8', revision: revisions[1], transactionId: 'tx-q8', transaction: { id: 'tx-q8', date: '2026-10-09',
+        store: 'Pebble Laundry', amountCents: 700, category: 'Other', payerId: 'm2', cardId: null, splitType: 'single',
+        splitRule: { memberId: 'm2' } } },
+    ] });
+  await bulk('confirm-bulk stale revision', [1, 9]);
+  await bulk('confirm-bulk invalid date', [1, 1], { date: '2026-13-40' });
+  await bulk('confirm-bulk', [1, 1]);
   await step('history of a confirmed row', 'GET',
     `/api/transactions/history/${(confirmed.body as { expenseId: string }).expenseId}`);
   await step('final bootstrap', 'GET', '/api/bootstrap');
@@ -165,7 +181,7 @@ describe('demo queue parity with the real routes', () => {
       read(await server.handle(new Request(`https://demo.test${path}`, init(method, body)))));
 
     // Pin the server's own outcomes so a script that stopped exercising a branch cannot pass vacuously.
-    expect(real.map(([, res]) => res.status)).toEqual([201, 201, 200, 403, 409, 200, 200, 201, 201, 201, 204, 200, 201, 200, 200]);
+    expect(real.map(([, res]) => res.status)).toEqual([201, 201, 200, 403, 409, 200, 200, 201, 201, 201, 204, 200, 201, 201, 409, 400, 201, 200, 200]);
     const summary = (i: number) => (real[i][1].body as { summary: unknown }).summary;
     expect(summary(0)).toEqual({ inserted: 5, duplicate: 2, rejected: 0 }); // q2 same-batch, q3 cross-ledger
     expect(summary(1)).toEqual({ inserted: 1, duplicate: 1, rejected: 1 }); // q1 reused
