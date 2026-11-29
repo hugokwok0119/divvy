@@ -45,7 +45,7 @@ let finishMove: (() => void) | undefined;
 let finishBreakdown: (() => void) | undefined;
 const host = document.querySelector('#fixture') as HTMLDivElement;
 let mode: (value: 'pending' | 'approved') => void;
-function Fixture({ readOnly = false, refund = false, five = false, edited = false, demo = false, deferBreakdown = false, deferMove = false, deferDelete = false, deleteFailure = false, duplicate = false, moveFailure = false, many = false }: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; demo?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; moveFailure?: boolean; many?: boolean }) {
+function Fixture({ readOnly = false, refund = false, five = false, edited = false, demo = false, deferBreakdown = false, deferMove = false, deferDelete = false, deleteFailure = false, duplicate = false, moveFailure = false, many = false, two = false }: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; demo?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; moveFailure?: boolean; many?: boolean; two?: boolean }) {
   const [stage, setStage] = useState<'pending' | 'approved'>(demo && new URLSearchParams(location.search).get('stage') === 'approved' ? 'approved' : 'pending'); mode = setStage;
   const [filters, setFilters] = useState(['', '', '', '', '']);
   const moveFailed = useRef(false);
@@ -60,7 +60,7 @@ function Fixture({ readOnly = false, refund = false, five = false, edited = fals
   };
   const roster = five ? [...members, ...['Taylor', 'Morgan', 'Robin'].map((displayName, index) => ({ ...members[1], id: `m${index + 3}`, displayName, sortOrder: index + 2 }))] : members;
   return <TransactionList mode={stage} readOnly={readOnly} members={roster}
-    transactions={[demo ? demoTransaction : { ...transaction, amountCents, lastEditedAt: edited ? 1760000000000 : null }]} pendingItems={many ? Array.from({ length: MAX_BULK_BATCH + 1 }, (_, i) => ({ ...queued, id: `q${i}`, expenseId: `p${i}` })) : [demo ? demoQueue : { ...queued, amountCents, isDuplicate: duplicate ? 1 : 0, lastEditedAt: edited ? 1760000000000 : null }]}
+    transactions={[demo ? demoTransaction : { ...transaction, amountCents, lastEditedAt: edited ? 1760000000000 : null }]} pendingItems={two ? [queued, { ...queued, id: 'q2', expenseId: 'e3', store: 'Second corner shop', category: '' }] : many ? Array.from({ length: MAX_BULK_BATCH + 1 }, (_, i) => ({ ...queued, id: `q${i}`, expenseId: `p${i}` })) : [demo ? demoQueue : { ...queued, amountCents, isDuplicate: duplicate ? 1 : 0, lastEditedAt: edited ? 1760000000000 : null }]}
     cards={[{ id: 'c1', memberId: 'm1', name: 'Visa with a long card name', archived: 0, sortOrder: 0, statementDay: null, historyName: null, historyStatementDay: null, historyAppliedAt: null, reminder: 1 }]}
     categories={['Groceries', 'Utilities with a long category label']}
     filterDateStart={filters[0]} setFilterDateStart={setter(0)} filterDateEnd={filters[1]} setFilterDateEnd={setter(1)}
@@ -131,7 +131,7 @@ const fits = () => {
     assert(rect.left >= 0 && rect.right <= innerWidth + 0.5, `Control outside viewport: ${element.getAttribute('aria-label') || element.textContent}`);
   }
 };
-async function check(name: string, test: () => Promise<void>, options: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; moveFailure?: boolean; many?: boolean } = {}) {
+async function check(name: string, test: () => Promise<void>, options: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; moveFailure?: boolean; many?: boolean; two?: boolean } = {}) {
   const query = new URLSearchParams(location.search);
   if (query.get('only') === 'bulk-actions' && !name.startsWith('bulk actions')) return;
   if (query.get('only') === 'bulk-style' && !name.startsWith('bulk style')) return;
@@ -249,7 +249,19 @@ await check('Approve selected sends one bulk request', async () => {
   await click('Select all visible expenses'); await click('Approve selected'); await tick(); await tick();
   assert(JSON.stringify(approveManyCalls.slice(before)) === JSON.stringify([[['q1', 1]]]), `Bulk calls: ${JSON.stringify(approveManyCalls.slice(before))}`);
   assert(approveCalls === singles, 'Approve selected used the single-row approve');
+  const statuses = [...host.querySelectorAll('[role="status"]')].map(element => element.textContent);
+  assert(statuses.includes('1 expense approved.'), `Approve feedback: ${JSON.stringify(statuses)}`);
 });
+await check('Approve selected shows a validation error under the incomplete row', async () => {
+  const before = approveManyCalls.length;
+  await click('Select all visible expenses'); await click('Approve selected'); await tick(); await tick();
+  const rowFor = (store: string) => [...host.querySelectorAll('li.ledger-entry')].find(li => (li.querySelector('[aria-label="Store"]') as HTMLInputElement | null)?.value === store);
+  const incomplete = rowFor('Second corner shop'), complete = rowFor('A long grocery store label');
+  assert(incomplete && complete, 'Missing fixture rows');
+  assert(incomplete!.querySelector('[role="alert"]')?.textContent?.includes('Fill in date, store, amount, category'), `Incomplete row error: ${incomplete!.querySelector('[role="alert"]')?.textContent}`);
+  assert(!complete!.querySelector('[role="alert"]'), `Complete row shows: ${complete!.querySelector('[role="alert"]')?.textContent}`);
+  assert(approveManyCalls.length === before, 'Bulk approve ran despite an incomplete row');
+}, { two: true });
 await check('Approve selected saves an unsaved row first', async () => {
   const before = approvalEvents.length;
   await change('Store', 'Unsaved market'); await click('Select all visible expenses'); await click('Approve selected'); await tick(); await tick();

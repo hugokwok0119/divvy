@@ -510,6 +510,7 @@ export default function TransactionList(props: TransactionListProps) {
   const batch = async (
     action: (row: LedgerRow) => Promise<void>,
     target = processed.filter((row) => selected.has(row.item.id)),
+    failedRow?: () => LedgerRow,
   ) => {
     if (locks.current.all || locks.current.ids.size) return;
     locks.current.all = true;
@@ -529,7 +530,7 @@ export default function TransactionList(props: TransactionListProps) {
             error instanceof Error ? error.message : 'Could not complete bulk action.';
           setErrors((current) => ({
             ...current,
-            [row.item.expenseId]: message,
+            [(failedRow?.() ?? row).item.expenseId]: message,
           }));
           setFeedback(message);
           if (error instanceof ApiError && error.status === 409) await props.onChanged?.();
@@ -571,22 +572,31 @@ export default function TransactionList(props: TransactionListProps) {
   const approveSelected = async () => {
     const target = processed.filter((row) => selected.has(row.item.id));
     // One all-or-nothing request; a 409 reaches batch, which reloads through onChanged.
+    // `failing` names the row whose validation or save threw, so its error shows under it.
+    let failing = target[0];
     await batch(
       async () => {
-        await Promise.all(target.map(row => writes.current.get(row.item.expenseId)));
-        target.forEach(row => validateDraft(valuesFor(row), true, draftFrom(draftRef.current[row.item.expenseId]?.base.item ?? row.item)));
+        // A failed earlier write rethrows from that row's save below, under that row.
+        await Promise.allSettled(target.map(row => writes.current.get(row.item.expenseId)));
+        for (const row of target) {
+          failing = row;
+          validateDraft(valuesFor(row), true, draftFrom(draftRef.current[row.item.expenseId]?.base.item ?? row.item));
+        }
         const savedItems: QueueItem[] = [];
         for (const row of target) {
+          failing = row;
           const saved = await save(row);
           if (saved.kind !== 'pending') throw new Error('Expense is no longer Pending.');
           savedItems.push(saved.item);
         }
+        failing = target[0];
         await props.onApproveMany!(savedItems);
         target.forEach((row) => clear(row.item.expenseId));
         setSelected(new Set());
-        setFeedback(`${savedItems.length} expenses approved.`);
+        setFeedback(`${savedItems.length} ${savedItems.length === 1 ? 'expense' : 'expenses'} approved.`);
       },
       target.slice(0, 1),
+      () => failing,
     );
   };
   const stageBulk = (update: (draft: ExpenseDraft) => ExpenseDraft) => {
