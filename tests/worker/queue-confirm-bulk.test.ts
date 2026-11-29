@@ -105,4 +105,40 @@ describe('confirmQueueItems', () => {
     const [again] = await repo().confirmQueueItems([{ queueId: returned.id, transactionId: 't9', input: input('t9'), revision: returned.revision }]);
     expect(again).toMatchObject({ cardNameSnapshot: 'Everyday Card', isStarred: 1, favoriteName: 'Weekly' });
   });
+
+  it('refuses a re-approval whose baseline is missing', async () => {
+    await env.DB.exec("UPDATE queue_items SET has_been_approved = 1 WHERE id = 'q2'");
+    await expect(repo().confirmQueueItems([item(1), item(2)])).rejects.toMatchObject({ status: 409, message: 'Expense changed. Reload its saved version before retrying.' });
+    expect(await repo().queueItems()).toHaveLength(3);
+  });
+
+  it('re-approves many returned rows with their own baselines and a fixed number of D1 calls', async () => {
+    await db().insert(cards).values({ id: 'c2', householdId: 'h1', memberId: 'm1', name: 'Travel Card' });
+    const returned: Array<{ n: number; cardId: string; row: Awaited<ReturnType<ScopedRepository['returnToPending']>> }> = [];
+    for (let n = 4; n <= 11; n++) {
+      const cardId = n % 2 ? 'c1' : 'c2';
+      await repo().insertQueueItem({ ...queued(`q${n}`), cardId });
+      const approved = await repo().confirmQueueItem(`q${n}`, `a${n}`, { ...input(`a${n}`), cardId, isStarred: n % 3 === 0, favoriteName: `Saved ${n}` }, 1);
+      returned.push({ n, cardId, row: await repo().returnToPending(approved.id, approved.revision) });
+    }
+    await repo().upsertCard({ id: 'c1', memberId: 'm1', name: 'Renamed One' });
+    await repo().upsertCard({ id: 'c2', memberId: 'm1', name: 'Renamed Two' });
+    let calls = 0;
+    const counted = new Proxy(env.DB, { get(target, key) {
+      const value = Reflect.get(target, key);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => { if (key === 'prepare' || key === 'batch') calls++; return value.apply(target, args); };
+    } });
+    const approve = async (rows: typeof returned) => {
+      calls = 0;
+      const saved = await new ScopedRepository(drizzle(counted), 'h1', { memberId: 'm1', displayName: 'Sam' }).confirmQueueItems(
+        rows.map(({ n, cardId, row }) => ({ queueId: row.id, transactionId: `b${n}`, input: { ...input(`b${n}`), cardId }, revision: row.revision })));
+      return { saved, calls };
+    };
+    const small = await approve(returned.slice(0, 2));
+    const large = await approve(returned.slice(2));
+    expect(large.calls).toBe(small.calls);
+    expect([...small.saved, ...large.saved].map(row => ({ cardNameSnapshot: row.cardNameSnapshot, isStarred: row.isStarred, favoriteName: row.favoriteName })))
+      .toEqual(returned.map(({ n, cardId }) => ({ cardNameSnapshot: cardId === 'c1' ? 'Everyday Card' : 'Travel Card', isStarred: n % 3 === 0 ? 1 : 0, favoriteName: `Saved ${n}` })));
+  });
 });
