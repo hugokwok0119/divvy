@@ -153,6 +153,11 @@ function makeApi(headers: () => Record<string, string>) {
         method: 'POST', body: JSON.stringify({ transactionId, transaction, revision }),
       }),
 
+    confirmQueueItems: (items: Array<{ id: string; revision: number; transactionId: string; transaction: unknown }>) =>
+      req<{ transactions: Transaction[] }>('/api/queue/confirm-bulk', {
+        method: 'POST', body: JSON.stringify({ items }),
+      }).then((result) => result.transactions),
+
     cycles: () => req<Array<Cycle & { settlement: Settlement; groups: CycleGroup[] }>>('/api/cycles'),
 
     cycle: (id: string) =>

@@ -25,7 +25,7 @@ import { cycleLocked, rosterAskKey, rosterNeedsConfirm } from './lib/cycleRoster
 import { permissionsFor } from './lib/permissions';
 import NewGroupCard from './components/NewGroupCard';
 import SendToGroupCard from './components/SendToGroupCard';
-import GroupPendingSection, { confirmQueueItemWith, GroupPendingHeader } from './components/GroupPendingSection';
+import GroupPendingSection, { confirmQueueItemsWith, confirmQueueItemWith, GroupPendingHeader } from './components/GroupPendingSection';
 
 type View = 'dashboard' | 'history' | 'settings' | 'analytics';
 
@@ -284,6 +284,12 @@ const App: React.FC = () => {
 
   const handleConfirmQueueItem = async (item: QueueItem) => {
     const saved = await confirmQueueItemWith(api, item);
+    await refresh();
+    return saved;
+  };
+
+  const handleConfirmQueueItems = async (items: QueueItem[]) => {
+    const saved = await confirmQueueItemsWith(api, items);
     await refresh();
     return saved;
   };
@@ -588,6 +594,7 @@ const App: React.FC = () => {
                 onQueueDelete={handleDeleteQueueItem}
                 onQueueDeleteMany={handleDeleteQueueItems}
                 onApprove={handleConfirmQueueItem}
+                onApproveMany={handleConfirmQueueItems}
                 onReturnToPending={handleReturnToPending}
                 onChanged={refresh}
                 onDraftStateChange={setLedgerDraftState}

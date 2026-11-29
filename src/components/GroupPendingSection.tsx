@@ -5,18 +5,31 @@ import { categoryOptions, generateId } from '../constants';
 import type { Bootstrap, GroupSummary, Member, QueueItem, TxInput } from '../types';
 import TransactionList from './TransactionList';
 
-/** Approve one Pending row in the group `client` is pinned to. */
-export async function confirmQueueItemWith(client: typeof api, item: QueueItem) {
+/** The approved expense a Pending row becomes; throws when a required field is missing. */
+export function approvalInput(item: QueueItem): TxInput {
   if (!item.date || !item.store?.trim() || item.amountCents == null || !item.category || !item.payerId || !['equal', 'single', 'custom'].includes(item.splitType ?? '')) {
     throw new Error('Fill in date, store, amount, category, payer and split before approving.');
   }
-  const input: TxInput = {
+  return {
     id: generateId(), date: item.date, store: item.store, amountCents: item.amountCents,
     category: item.category, payerId: item.payerId, cardId: item.cardId,
     splitType: item.splitType as TxInput['splitType'],
     splitRule: item.splitRuleJson ? JSON.parse(item.splitRuleJson) : null,
   };
+}
+
+/** Approve one Pending row in the group `client` is pinned to. */
+export async function confirmQueueItemWith(client: typeof api, item: QueueItem) {
+  const input = approvalInput(item);
   return client.confirmQueueItem(item.id, input.id, input, item.revision);
+}
+
+/** Approve many Pending rows in one all-or-nothing request. */
+export async function confirmQueueItemsWith(client: typeof api, items: QueueItem[]) {
+  return client.confirmQueueItems(items.map((item) => {
+    const input = approvalInput(item);
+    return { id: item.id, revision: item.revision, transactionId: input.id, transaction: input };
+  }));
 }
 
 /** A group's name and people, above its Pending rows. */
@@ -90,6 +103,7 @@ const GroupPendingSection: React.FC<Props> = ({ group, reloadKey, onChanged, onS
           onQueueDelete={async (id, revision) => saved(await client.deleteQueueItem(id, revision))}
           onQueueDeleteMany={async (ids, revisions) => { await saved(await client.deleteQueueItems(ids, revisions)); }}
           onApprove={async (item) => saved(await confirmQueueItemWith(client, item))}
+          onApproveMany={async (items) => saved(await confirmQueueItemsWith(client, items))}
           onChanged={() => saved(undefined)}
           members={data.members}
           cards={data.cards}
