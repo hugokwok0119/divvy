@@ -576,7 +576,7 @@ export default function TransactionList(props: TransactionListProps) {
     let failing = target[0];
     await batch(
       async () => {
-        // A failed earlier write rethrows from that row's save below, under that row.
+        // A failed earlier write leaves `writes`, so that row's save below sends its PATCH again and a failure shows under that row.
         await Promise.allSettled(target.map(row => writes.current.get(row.item.expenseId)));
         for (const row of target) {
           failing = row;
