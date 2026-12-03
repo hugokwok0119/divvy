@@ -21,6 +21,7 @@ describe('unauthenticated access', () => {
     ['POST', '/api/queue'],
     ['POST', '/api/queue/bulk'],
     ['POST', '/api/queue/delete-bulk'],
+    ['POST', '/api/queue/confirm-bulk'],
     ['PATCH', '/api/queue/q1'],
     ['DELETE', '/api/queue/q1'],
     ['POST', '/api/queue/q1/confirm'],
@@ -185,6 +186,39 @@ describe('queue date updates', () => {
       expect((await repo().activeTransactions())[0].date).toBe('2024-06-10');
       expect(await repo().queueItems()).toHaveLength(0);
     }
+  });
+
+  const bulkItem = (revision: number, date: string | null = '2024-06-09') => ({
+    id: 'q1', revision, transactionId: 't1',
+    transaction: {
+      id: 't1', date, store: 'Uber', amountCents: 586, category: 'Transport',
+      payerId: 'm1', cardId: null, splitType: 'equal', splitRule: null,
+    },
+  });
+
+  it('POST confirm-bulk approves q1 and returns { transactions }', async () => {
+    const response = await request('confirm-bulk', 'POST', { items: [bulkItem(1)] });
+    expect(response.status).toBe(201);
+    const body = await response.json() as { transactions: Array<{ id: string }> };
+    expect(body.transactions[0].id).toBe('t1');
+    expect(await repo().queueItems()).toHaveLength(0);
+  });
+
+  it('POST confirm-bulk with an invalid item writes nothing', async () => {
+    const response = await request('confirm-bulk', 'POST', { items: [bulkItem(1, null)] });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: 'Invalid queue confirmation', fields: { 'items[0].date': 'Expected YYYY-MM-DD' },
+    });
+    expect((await repo().queueItems()).map((item) => item.id)).toEqual(['q1']);
+    expect(await repo().activeTransactions()).toHaveLength(0);
+  });
+
+  it('POST confirm-bulk with a stale revision returns 409 with the bulk message', async () => {
+    const response = await request('confirm-bulk', 'POST', { items: [bulkItem(2)] });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'Some expenses changed. Review and approve again.' });
+    expect(await repo().queueItems()).toHaveLength(1);
   });
 });
 

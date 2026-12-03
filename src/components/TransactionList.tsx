@@ -53,6 +53,7 @@ export interface TransactionListProps {
   onQueueDelete?: (id: string, revision: number) => Promise<void>;
   onQueueDeleteMany?: (ids: string[], revisions: Record<string, number>) => Promise<void>;
   onApprove?: (item: QueueItem) => Promise<Transaction>;
+  onApproveMany?: (items: QueueItem[]) => Promise<Transaction[]>;
   onReturnToPending?: (item: Transaction, note?: string) => Promise<QueueItem>;
   onChanged?: () => Promise<void>;
   onDraftStateChange?: (state: { dirtyIds: string[]; busyIds: string[] }) => void;
@@ -509,6 +510,7 @@ export default function TransactionList(props: TransactionListProps) {
   const batch = async (
     action: (row: LedgerRow) => Promise<void>,
     target = processed.filter((row) => selected.has(row.item.id)),
+    failedRow?: () => LedgerRow,
   ) => {
     if (locks.current.all || locks.current.ids.size) return;
     locks.current.all = true;
@@ -528,7 +530,7 @@ export default function TransactionList(props: TransactionListProps) {
             error instanceof Error ? error.message : 'Could not complete bulk action.';
           setErrors((current) => ({
             ...current,
-            [row.item.expenseId]: message,
+            [(failedRow?.() ?? row).item.expenseId]: message,
           }));
           setFeedback(message);
           if (error instanceof ApiError && error.status === 409) await props.onChanged?.();
@@ -565,6 +567,36 @@ export default function TransactionList(props: TransactionListProps) {
         setSelected(new Set());
       },
       target.slice(0, 1),
+    );
+  };
+  const approveSelected = async () => {
+    const target = processed.filter((row) => selected.has(row.item.id));
+    // One all-or-nothing request; a 409 reaches batch, which reloads through onChanged.
+    // `failing` names the row whose validation or save threw, so its error shows under it.
+    let failing = target[0];
+    await batch(
+      async () => {
+        // A failed earlier write leaves `writes`, so that row's save below sends its PATCH again and a failure shows under that row.
+        await Promise.allSettled(target.map(row => writes.current.get(row.item.expenseId)));
+        for (const row of target) {
+          failing = row;
+          validateDraft(valuesFor(row), true, draftFrom(draftRef.current[row.item.expenseId]?.base.item ?? row.item));
+        }
+        const savedItems: QueueItem[] = [];
+        for (const row of target) {
+          failing = row;
+          const saved = await save(row);
+          if (saved.kind !== 'pending') throw new Error('Expense is no longer Pending.');
+          savedItems.push(saved.item);
+        }
+        failing = target[0];
+        await props.onApproveMany!(savedItems);
+        target.forEach((row) => clear(row.item.expenseId));
+        setSelected(new Set());
+        setFeedback(`${savedItems.length} ${savedItems.length === 1 ? 'expense' : 'expenses'} approved.`);
+      },
+      target.slice(0, 1),
+      () => failing,
     );
   };
   const stageBulk = (update: (draft: ExpenseDraft) => ExpenseDraft) => {
@@ -954,8 +986,9 @@ export default function TransactionList(props: TransactionListProps) {
               {mode === 'pending' && (
                 <button
                   aria-label="Approve selected" className={button}
-                  disabled={allBusy || busy.size > 0}
-                  onClick={() => void batch(approve)}
+                  title={selected.size > MAX_BULK_BATCH ? `Select ${MAX_BULK_BATCH} rows or fewer` : undefined}
+                  disabled={allBusy || busy.size > 0 || selected.size > MAX_BULK_BATCH}
+                  onClick={() => void (props.onApproveMany ? approveSelected() : batch(approve))}
                 >
                   Approve
                 </button>

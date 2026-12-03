@@ -50,6 +50,8 @@ export interface TxInput {
   favoriteName?: string | null;
 }
 
+export interface BulkConfirmItem { queueId: string; transactionId: string; input: TxInput; revision: number }
+
 export interface PublicMember {
   id: string;
   displayName: string;
@@ -252,6 +254,10 @@ export class ScopedRepository {
 
   private conflict(): never {
     throw new HTTPException(409, { message: 'Expense changed. Reload its saved version before retrying.' });
+  }
+
+  private bulkConflict(): never {
+    throw new HTTPException(409, { message: 'Some expenses changed. Review and approve again.' });
   }
 
   private validatePortion(total: number | null, amountCents: number) {
@@ -1000,24 +1006,7 @@ export class ScopedRepository {
     if (retry) return retry as typeof transactions.$inferSelect;
     const current = await this.requireQueueItem(queueId);
     this.checkRevision(current, expectedRevision);
-    // Saved Pending allocation is the default; the approval body can supply outstanding draft edits.
-    const splitRule = input.splitRule ?? (input.splitType === current.splitType && current.splitRuleJson ? JSON.parse(current.splitRuleJson) : null);
-    const values = { ...await this.transactionValues({ ...input, splitRule, id: transactionId }, undefined, current),
-      expenseId: current.expenseId, ...this.attribution(current.revision + 1, current), source: current.source,
-      hasBeenApproved: true, lastEditedAt: current.lastEditedAt, parentExpenseId: current.parentExpenseId,
-      sourceFileId: current.sourceFileId, sourceFileName: current.sourceFileName,
-      reviewNote: current.reviewNote, createdAt: current.createdAt };
-    const previous = current.hasBeenApproved ? await this.approvalBaseline(current) : null;
-    if (previous) {
-      if (values.cardId === previous.cardId) values.cardNameSnapshot = previous.cardNameSnapshot;
-      if (input.isStarred === undefined) values.isStarred = previous.isStarred;
-      if (input.favoriteName === undefined) values.favoriteName = previous.favoriteName;
-      if (values.splitType === previous.splitType && values.splitRuleJson === previous.splitRuleJson) {
-        const frozen = this.frozenParticipants(previous);
-        values.splitSharesJson = values.amountCents === previous.amountCents ? previous.splitSharesJson
-          : JSON.stringify(computeShares(values.amountCents, input.splitType, splitRule, frozen));
-      }
-    }
+    const values = await this.approvedValues(current, input, transactionId, current.hasBeenApproved ? await this.approvalBaseline(current) : null);
     const event = historyStatement(this.db, this.householdId, this.actor, 'approved', snapshot(current, 'pending'), snapshot(values, 'approved'), this.queueGuard(current), queueId, transactionId);
     const [saved] = await this.db.batch([event.statement,
       conditionalInsert(this.db, transactions, values, eventExists(event.id)),
@@ -1028,6 +1017,88 @@ export class ScopedRepository {
       this.conflict();
     }
     return this.requireTransaction(transactionId);
+  }
+
+  /** Approves a whole selection in one D1 batch; a stale, missing or foreign row approves nothing. */
+  async confirmQueueItems(items: BulkConfirmItem[]): Promise<Array<typeof transactions.$inferSelect>> {
+    if (!items.length) throw new HTTPException(400, { message: 'items must not be empty' });
+    const queueIds = items.map(item => item.queueId);
+    const transactionIds = items.map(item => item.transactionId);
+    if (new Set(queueIds).size !== items.length || new Set(transactionIds).size !== items.length) {
+      throw new HTTPException(400, { message: 'Duplicate expense within the same approval' });
+    }
+    const selectedQueue = sql`${queueTable.id} in (select value from json_each(${JSON.stringify(queueIds)}))`;
+    const selectedTransactions = and(eq(transactions.householdId, this.householdId),
+      sql`${transactions.id} in (select value from json_each(${JSON.stringify(transactionIds)}))`);
+    const retry = await this.bulkRetry(items, selectedTransactions);
+    if (retry) return retry;
+    const rows = await this.db.select().from(queueTable).where(and(eq(queueTable.householdId, this.householdId), selectedQueue));
+    const selected = items.map((item) => {
+      const row = rows.find(row => row.id === item.queueId);
+      if (!row || row.revision !== item.revision) this.bulkConflict();
+      return row;
+    });
+    const owned = await this.bulkOwnership(items.map(item => item.input));
+    // One baseline query for the selection keeps the D1 query count flat as re-approved rows grow.
+    const baselines = await this.approvalBaselines(selected.filter(row => row.hasBeenApproved).map(row => row.expenseId));
+    const values = await Promise.all(selected.map((row, i) => this.approvedValues(row, items[i].input, items[i].transactionId,
+      baselines.get(row.expenseId) ?? null, owned)));
+    const events = selected.map((row, i) => historyValues(this.householdId, this.actor, 'approved',
+      snapshot(row, 'pending'), snapshot(values[i], 'approved'), row.id, values[i].id));
+    // One all-row predicate makes a stale selection fail without approving part of it.
+    const versions = JSON.stringify(selected.map(({ id, expenseId, revision }) => ({ id, expenseId, revision })));
+    const guard = sql`(select count(*) from json_each(${versions}) selected join ${queueTable}
+      on ${queueTable.id} = json_extract(selected.value, '$.id')
+      and ${queueTable.expenseId} = json_extract(selected.value, '$.expenseId')
+      and ${queueTable.revision} = json_extract(selected.value, '$.revision')
+      where ${queueTable.householdId} = ${this.householdId}) = ${selected.length}`;
+    const gate = eventExists(events[0].id);
+    const results = await this.db.batch([conditionalJsonInsert(this.db, expenseHistory, events, guard),
+      conditionalJsonInsert(this.db, transactions, values, gate),
+      this.db.delete(queueTable).where(and(eq(queueTable.householdId, this.householdId), selectedQueue, gate)),
+      this.db.select().from(transactions).where(and(selectedTransactions, gate)),
+    ] as never) as unknown as Array<D1Result | Array<typeof transactions.$inferSelect>>;
+    const saved = results[results.length - 1] as Array<typeof transactions.$inferSelect>;
+    // An overlapping retry loses the guard to its first attempt; return that attempt's rows as confirmQueueItem does.
+    if (saved.length !== items.length) return await this.bulkRetry(items, selectedTransactions) ?? this.bulkConflict();
+    return transactionIds.map(id => saved.find(row => row.id === id)!);
+  }
+
+  /** A retry matches the events its first attempt wrote, as transitionRetry does for one row; a partial match is a conflict. */
+  private async bulkRetry(items: BulkConfirmItem[], selectedTransactions: SQL | undefined) {
+    const approvals = await this.db.select().from(expenseHistory).where(and(eq(expenseHistory.householdId, this.householdId),
+      eq(expenseHistory.eventType, 'approved'), sql`${expenseHistory.sourceRowId} in (select value from json_each(${JSON.stringify(items.map(item => item.queueId))}))`));
+    const retried = items.map(item => approvals.find(event => event.sourceRowId === item.queueId
+      && event.targetRowId === item.transactionId && event.revision === item.revision + 1));
+    if (!retried.some(Boolean)) return null;
+    const rows = await this.db.select().from(transactions).where(selectedTransactions);
+    return retried.map((event) => {
+      const row = rows.find(row => row.id === event?.targetRowId);
+      if (!event || !row || row.expenseId !== event.expenseId || row.revision !== event.revision || row.deletedAt !== null) this.bulkConflict();
+      return row;
+    });
+  }
+
+  private async approvedValues(current: typeof queueTable.$inferSelect, input: TxInput, transactionId: string,
+    previous: ApprovalBaseline | null, owned?: Awaited<ReturnType<ScopedRepository['bulkOwnership']>>) {
+    // Saved Pending allocation is the default; the approval body can supply outstanding draft edits.
+    const splitRule = input.splitRule ?? (input.splitType === current.splitType && current.splitRuleJson ? JSON.parse(current.splitRuleJson) : null);
+    const values = { ...await this.transactionValues({ ...input, splitRule, id: transactionId }, owned, current),
+      expenseId: current.expenseId, ...this.attribution(current.revision + 1, current), source: current.source,
+      hasBeenApproved: true, lastEditedAt: current.lastEditedAt, parentExpenseId: current.parentExpenseId,
+      sourceFileId: current.sourceFileId, sourceFileName: current.sourceFileName,
+      reviewNote: current.reviewNote, createdAt: current.createdAt };
+    if (previous) {
+      if (values.cardId === previous.cardId) values.cardNameSnapshot = previous.cardNameSnapshot;
+      if (input.isStarred === undefined) values.isStarred = previous.isStarred;
+      if (input.favoriteName === undefined) values.favoriteName = previous.favoriteName;
+      if (values.splitType === previous.splitType && values.splitRuleJson === previous.splitRuleJson) {
+        const frozen = this.frozenParticipants(previous);
+        values.splitSharesJson = values.amountCents === previous.amountCents ? previous.splitSharesJson
+          : JSON.stringify(computeShares(values.amountCents, input.splitType, splitRule, frozen));
+      }
+    }
+    return values;
   }
 
   async returnToPending(id: string, expectedRevision: number, note?: string) {
@@ -1055,12 +1126,23 @@ export class ScopedRepository {
   }
 
   private async approvalBaseline(current: typeof queueTable.$inferSelect): Promise<ApprovalBaseline> {
-    const [event] = await this.db.select().from(expenseHistory).where(and(
-      eq(expenseHistory.householdId, this.householdId), eq(expenseHistory.expenseId, current.expenseId),
+    return (await this.approvalBaselines([current.expenseId])).get(current.expenseId)!;
+  }
+
+  /** Latest baseline per expense in one query; a missing baseline is a conflict. */
+  private async approvalBaselines(expenseIds: string[]) {
+    const baselines = new Map<string, ApprovalBaseline>();
+    if (!expenseIds.length) return baselines;
+    const events = await this.db.select().from(expenseHistory).where(and(
+      eq(expenseHistory.householdId, this.householdId), sql`${expenseHistory.expenseId} in (select value from json_each(${JSON.stringify(expenseIds)}))`,
       sql`(${expenseHistory.eventType} = 'returned_to_pending' or json_type(${expenseHistory.afterJson}, '$.approvalBaseline') = 'object')`,
-    )).orderBy(desc(expenseHistory.revision)).limit(1);
-    if (!event) this.conflict();
-    return event.eventType === 'returned_to_pending' ? JSON.parse(event.beforeJson!) : JSON.parse(event.afterJson).approvalBaseline;
+    )).orderBy(desc(expenseHistory.revision));
+    for (const event of events) {
+      if (baselines.has(event.expenseId)) continue;
+      baselines.set(event.expenseId, event.eventType === 'returned_to_pending' ? JSON.parse(event.beforeJson!) : JSON.parse(event.afterJson).approvalBaseline);
+    }
+    if (baselines.size !== new Set(expenseIds).size) this.conflict();
+    return baselines;
   }
 
   private expenseLineage(expenseId: string) {

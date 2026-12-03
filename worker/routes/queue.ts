@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { requireScope } from '../lib/scope';
 import {
-  validateQueueInput, validateQueuePatch, validateQueueBulk, validateConfirmBody, validateTxInput,
+  validateQueueInput, validateQueuePatch, validateQueueBulk, validateConfirmBody, validateConfirmBulk, validateTxInput,
   isPlainObject, expectedRevision, trimmedString, ID_MAX_LEN, MAX_BULK_BATCH, isFiniteIntCents,
 } from '../lib/validate';
 import type { Env } from '../index';
@@ -55,6 +55,16 @@ queueRoutes.post('/delete-bulk', async (c) => {
     return c.json({ error: 'Expected revisions for every selected expense' }, 400);
   }
   return c.json({ deletedIds: await repo.deleteQueueItems(ids as string[], body.revisions as Record<string, number>) });
+});
+
+queueRoutes.post('/confirm-bulk', async (c) => {
+  const { repo } = await requireScope(c);
+  const { items, fields } = validateConfirmBulk(await c.req.json().catch(() => null), await repo.roster());
+  if (!items) return c.json({ error: 'Invalid queue confirmation', fields }, 400);
+  const transactions = await repo.confirmQueueItems(items.map((i) => ({
+    queueId: i.queueId, transactionId: i.transactionId, input: i.transaction as never, revision: i.revision,
+  })));
+  return c.json({ transactions }, 201);
 });
 
 queueRoutes.patch('/:id', async (c) => {
