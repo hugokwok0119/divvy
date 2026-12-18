@@ -588,6 +588,8 @@ const App: React.FC = () => {
               <TransactionList
                 transactions={data.transactions}
                 pendingItems={data.queue}
+                duplicateMatches={data.duplicateMatches}
+                cycles={data.cycles}
                 mode={ledgerTab}
                 onQueueUpdate={handleUpdateQueueItem}
                 onQueueBreakdown={handleQueueBreakdown}

@@ -21,7 +21,7 @@ describe('demo server reads', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('application/json');
     const body = await res.json() as typeof state.bootstrap;
-    expect(body).toEqual(state.bootstrap);
+    expect(body).toEqual({ ...state.bootstrap, duplicateMatches: [] }); // no seeded Pending row is flagged
     body.transactions.length = 0;
     expect(state.bootstrap.transactions.length).toBeGreaterThan(0);
   });

@@ -45,7 +45,7 @@ let finishMove: (() => void) | undefined;
 let finishBreakdown: (() => void) | undefined;
 const host = document.querySelector('#fixture') as HTMLDivElement;
 let mode: (value: 'pending' | 'approved') => void;
-function Fixture({ readOnly = false, refund = false, five = false, edited = false, demo = false, deferBreakdown = false, deferMove = false, deferDelete = false, deleteFailure = false, duplicate = false, moveFailure = false, many = false, two = false }: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; demo?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; moveFailure?: boolean; many?: boolean; two?: boolean }) {
+function Fixture({ readOnly = false, refund = false, five = false, edited = false, demo = false, deferBreakdown = false, deferMove = false, deferDelete = false, deleteFailure = false, duplicate = false, closedMatch = false, moveFailure = false, many = false, two = false }: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; demo?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; closedMatch?: boolean; moveFailure?: boolean; many?: boolean; two?: boolean }) {
   const [stage, setStage] = useState<'pending' | 'approved'>(demo && new URLSearchParams(location.search).get('stage') === 'approved' ? 'approved' : 'pending'); mode = setStage;
   const [filters, setFilters] = useState(['', '', '', '', '']);
   const moveFailed = useRef(false);
@@ -59,8 +59,12 @@ function Fixture({ readOnly = false, refund = false, five = false, edited = fals
     if (deleteFailure) throw new Error('Deletion failed.');
   };
   const roster = five ? [...members, ...['Taylor', 'Morgan', 'Robin'].map((displayName, index) => ({ ...members[1], id: `m${index + 3}`, displayName, sortOrder: index + 2 }))] : members;
+  const approved = demo ? demoTransaction : { ...transaction, amountCents, lastEditedAt: edited ? 1760000000000 : null };
   return <TransactionList mode={stage} readOnly={readOnly} members={roster}
-    transactions={[demo ? demoTransaction : { ...transaction, amountCents, lastEditedAt: edited ? 1760000000000 : null }]} pendingItems={two ? [queued, { ...queued, id: 'q2', expenseId: 'e3', store: 'Second corner shop', category: '' }] : many ? Array.from({ length: MAX_BULK_BATCH + 1 }, (_, i) => ({ ...queued, id: `q${i}`, expenseId: `p${i}` })) : [demo ? demoQueue : { ...queued, amountCents, isDuplicate: duplicate ? 1 : 0, lastEditedAt: edited ? 1760000000000 : null }]}
+    transactions={closedMatch ? [] : [approved]}
+    duplicateMatches={closedMatch ? [{ ...approved, cycleId: 'cy1' }] : undefined}
+    cycles={[{ id: 'cy1', status: 'settled', settlementJson: null, closedByMemberId: null, closedByName: null,
+      closingSnapshotJson: null, closedAt: 1761900000000, settledAt: null, name: 'October' }]} pendingItems={two ? [queued, { ...queued, id: 'q2', expenseId: 'e3', store: 'Second corner shop', category: '' }] : many ? Array.from({ length: MAX_BULK_BATCH + 1 }, (_, i) => ({ ...queued, id: `q${i}`, expenseId: `p${i}` })) : [demo ? demoQueue : { ...queued, amountCents, isDuplicate: duplicate ? 1 : 0, lastEditedAt: edited ? 1760000000000 : null }]}
     cards={[{ id: 'c1', memberId: 'm1', name: 'Visa with a long card name', archived: 0, sortOrder: 0, statementDay: null, historyName: null, historyStatementDay: null, historyAppliedAt: null, reminder: 1 }]}
     categories={['Groceries', 'Utilities with a long category label']}
     filterDateStart={filters[0]} setFilterDateStart={setter(0)} filterDateEnd={filters[1]} setFilterDateEnd={setter(1)}
@@ -131,7 +135,7 @@ const fits = () => {
     assert(rect.left >= 0 && rect.right <= innerWidth + 0.5, `Control outside viewport: ${element.getAttribute('aria-label') || element.textContent}`);
   }
 };
-async function check(name: string, test: () => Promise<void>, options: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; moveFailure?: boolean; many?: boolean; two?: boolean } = {}) {
+async function check(name: string, test: () => Promise<void>, options: { readOnly?: boolean; refund?: boolean; five?: boolean; edited?: boolean; deferBreakdown?: boolean; deferMove?: boolean; deferDelete?: boolean; deleteFailure?: boolean; duplicate?: boolean; closedMatch?: boolean; moveFailure?: boolean; many?: boolean; two?: boolean } = {}) {
   const query = new URLSearchParams(location.search);
   if (query.get('only') === 'bulk-actions' && !name.startsWith('bulk actions')) return;
   if (query.get('only') === 'bulk-style' && !name.startsWith('bulk style')) return;
@@ -244,6 +248,15 @@ await check('bulk toolbar follows the ledger width and stays at viewport bottom 
   } finally { host.style.width = oldWidth; host.style.marginTop = oldMargin; window.scrollTo(0, 0); }
   await click('Clear selection'); assert(!document.querySelector('.ledger-bulk-portal'), 'Clearing selection left toolbar visible');
 });
+await check('duplicate shows its match in a closed cycle with the cycle name', async () => {
+  const text = host.querySelector('.ledger-duplicate')?.textContent ?? '';
+  assert(text.includes('Matches existing in October (settled): A long grocery store label'), `Duplicate details: ${text}`);
+}, { duplicate: true, closedMatch: true });
+await check('duplicate in the open cycle keeps the plain match line', async () => {
+  const text = host.querySelector('.ledger-duplicate')?.textContent ?? '';
+  assert(text.includes('Matches existing: A long grocery store label'), `Duplicate details: ${text}`);
+}, { duplicate: true });
+
 await check('Approve selected sends one bulk request', async () => {
   const before = approveManyCalls.length, singles = approveCalls;
   await click('Select all visible expenses'); await click('Approve selected'); await tick(); await tick();

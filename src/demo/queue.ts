@@ -110,7 +110,7 @@ export function queueRoutes({ state, now, newId, roster, splitRoster }: QueueCon
     const existingIds = new Set(items.filter((item) => state.bootstrap.queue.some((q) => q.id === item.id) || consumed(item.id)).map((item) => item.id));
     const toInsert = items.filter((item) => !existingIds.has(item.id));
     const duplicate = toInsert.map((item, i) => Boolean(item.isDuplicate)
-      || state.bootstrap.transactions.some((t) => isDuplicateMatch(item, t))
+      || [...state.bootstrap.transactions, ...state.archived].some((t) => isDuplicateMatch(item, t))
       || state.bootstrap.queue.some((q) => isDuplicateMatch(item, q))
       || toInsert.slice(0, i).some((sib) => isDuplicateMatch(item, sib)));
     const created = toInsert.map((item, i) => ({ ...queueValues(item), isDuplicate: duplicate[i] ? 1 : 0 }));

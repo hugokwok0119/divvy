@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { findMatchingTransaction } from '../src/components/ReviewQueue';
-import type { QueueItem, Transaction } from '../src/types';
+import { matchCycleLabel } from '../src/components/ledger';
+import type { Cycle, QueueItem, Transaction } from '../src/types';
 
 const queueItem = (overrides: Partial<QueueItem> = {}): QueueItem => ({
   hasBeenApproved: false, lastEditedAt: null, parentExpenseId: null,
@@ -57,5 +58,38 @@ describe('findMatchingTransaction', () => {
   it('returns null when the queue item has no amount or date', () => {
     expect(findMatchingTransaction(queueItem({ amountCents: null }), [tx()])).toBeNull();
     expect(findMatchingTransaction(queueItem({ date: null }), [tx()])).toBeNull();
+  });
+});
+
+describe('findMatchingTransaction follows the server rule', () => {
+  it('matches an expense with no card when the Pending row names one', () => {
+    expect(findMatchingTransaction(queueItem({ cardId: 'c1' }), [tx({ cardId: null })])?.id).toBe('t1');
+  });
+
+  it('matches a Pending row with a payer against an expense with a different card left unset', () => {
+    expect(findMatchingTransaction(queueItem({ payerId: 'm1', cardId: null }), [tx({ cardId: 'c2' })])?.id).toBe('t1');
+  });
+});
+
+describe('matchCycleLabel', () => {
+  const cycle = (overrides: Partial<Cycle> = {}): Cycle => ({
+    id: 'cy1', status: 'closed', settlementJson: null, closedByMemberId: null, closedByName: null,
+    closingSnapshotJson: null, closedAt: new Date(2026, 9, 31, 12).getTime(), settledAt: null, name: null, ...overrides,
+  });
+
+  it('says nothing for an expense in the open cycle', () => {
+    expect(matchCycleLabel(tx(), [cycle()])).toBeNull();
+  });
+
+  it('names a renamed cycle with its status', () => {
+    expect(matchCycleLabel(tx({ cycleId: 'cy1' }), [cycle({ name: 'October', status: 'settled' })])).toBe('October (settled)');
+  });
+
+  it('falls back to the closed date for an unnamed cycle', () => {
+    expect(matchCycleLabel(tx({ cycleId: 'cy1' }), [cycle()])).toBe('the cycle closed 2026-10-31 (closed)');
+  });
+
+  it('still marks the match as closed when the cycle is unknown', () => {
+    expect(matchCycleLabel(tx({ cycleId: 'gone' }), [])).toBe('a closed cycle');
   });
 });

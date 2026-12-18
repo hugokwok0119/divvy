@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Transaction, QueueItem, QueueItemInput, Member, Card, TxPatch, ClosingSnapshot } from '../types';
+import type { Transaction, QueueItem, QueueItemInput, Member, Card, TxPatch, ClosingSnapshot, Cycle } from '../types';
 import { generateId } from '../constants';
 import { distributeByWeight, splitRosterOf } from '../lib/settlement';
 import { closedCycleCard, formatCents, formatCentsWithSymbol, parseAmountToCents } from '../lib/money';
@@ -25,12 +25,16 @@ import {
   validateDraft,
   rebaseDraft,
   color,
+  matchCycleLabel,
 } from './ledger';
 import type { ExpenseDraft, LedgerRow } from './ledger';
 
 export interface TransactionListProps {
   transactions: Transaction[];
   pendingItems?: QueueItem[];
+  /** Closed-cycle expenses that flagged Pending rows match, with the cycles that name them. */
+  duplicateMatches?: Transaction[];
+  cycles?: Cycle[];
   mode?: 'pending' | 'approved';
   members: Member[];
   cards: Card[];
@@ -1028,7 +1032,8 @@ export default function TransactionList(props: TransactionListProps) {
               const draft = readOnly ? draftFrom(item) : drafts[item.expenseId]?.values ?? draftFrom(item);
               const disabled = allBusy || busy.has(item.expenseId), hasDraft = dirty(row), record = drafts[item.expenseId];
               const conflict = !!record && record.base.item.revision !== item.revision && !disabled && !saving.has(item.expenseId);
-              const match = row.kind === 'pending' && row.item.isDuplicate ? findMatchingTransaction(row.item, transactions) : null;
+              const match = row.kind === 'pending' && row.item.isDuplicate ? findMatchingTransaction(row.item, [...transactions, ...(props.duplicateMatches ?? [])]) : null;
+              const matchCycle = match && matchCycleLabel(match, props.cycles ?? []);
               const change = (key: keyof ExpenseDraft, value: string) => edit(row, (current) => ({ ...current, [key]: value }));
               return <li key={item.id} className={`ledger-entry ${selected.has(item.id) ? 'bg-blue-50/50' : ''}`} style={{ borderLeftColor: rowColor(draft) }}>
                 <div className="ledger-grid">
@@ -1059,7 +1064,7 @@ export default function TransactionList(props: TransactionListProps) {
                 {item.reviewNote !== null && <p className="ledger-note ledger-review-note text-amber-800">Review note: {item.reviewNote || '(cleared)'}</p>}
                 {row.kind === 'pending' && !!row.item.isDuplicate && <details className="ledger-duplicate">
                   <summary>Potential duplicate · compare before approving</summary>
-                  <div className="space-y-2 pt-2">{match && <p>Matches existing: {match.store} · {formatCentsWithSymbol(match.amountCents)} · {match.date} · {members.find((m) => m.id === match.payerId)?.displayName ?? 'Unknown payer'} · {cards.find((c) => c.id === match.cardId)?.name ?? match.cardNameSnapshot ?? 'No card'}</p>}
+                  <div className="space-y-2 pt-2">{match && <p>Matches existing{matchCycle && ` in ${matchCycle}`}: {match.store} · {formatCentsWithSymbol(match.amountCents)} · {match.date} · {members.find((m) => m.id === match.payerId)?.displayName ?? 'Unknown payer'} · {cards.find((c) => c.id === match.cardId)?.name ?? match.cardNameSnapshot ?? 'No card'}</p>}
                     <div className="flex gap-2"><button className={button} disabled={disabled || readOnly} onClick={() => void execute(row, async () => { const saved = await save(row); if (saved.kind === 'pending') await props.onQueueUpdate?.(item.id, { isDuplicate: false }, saved.item.revision); clear(item.expenseId); })}>Keep both</button><button className={button} disabled={disabled || readOnly} onClick={event => { deleteTrigger.current = event.currentTarget; setDeleteId(item.expenseId); }}>Remove duplicate</button></div>
                   </div>
                 </details>}

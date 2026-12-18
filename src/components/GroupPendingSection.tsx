@@ -93,6 +93,8 @@ const GroupPendingSection: React.FC<Props> = ({ group, reloadKey, onChanged, onS
         <TransactionList
           transactions={data.transactions}
           pendingItems={data.queue}
+          duplicateMatches={data.duplicateMatches}
+          cycles={data.cycles}
           mode="pending"
           client={client}
           onSelectionStart={onSelectionStart}

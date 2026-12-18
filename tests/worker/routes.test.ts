@@ -161,6 +161,20 @@ describe('queue date updates', () => {
     }
   });
 
+  it('sends the closed-cycle expenses that flagged Pending rows match with bootstrap', async () => {
+    await env.DB.exec('DELETE FROM cycles');
+    await repo().insertTransaction({
+      id: 'tx-closed', date: '2024-06-08', store: 'Uber', amountCents: 586, category: 'Transport',
+      payerId: 'm1', cardId: null, splitType: 'equal', splitRule: null,
+    });
+    await repo().closeCycle('cy-b', ['tx-closed'], { 'tx-closed': 1 });
+    await repo().updateQueueItem('q1', { isDuplicate: true }, 1);
+    const response = await workerApp.request('http://localhost/api/bootstrap', { headers: { Cookie: cookie } }, testEnv);
+    const body = await response.json() as { transactions: unknown[]; duplicateMatches: Array<{ id: string; cycleId: string }> };
+    expect(body.transactions).toEqual([]);
+    expect(body.duplicateMatches.map((tx) => [tx.id, tx.cycleId])).toEqual([['tx-closed', 'cy-b']]);
+  });
+
   it.each(['2024-06-10', null])('persists a date PATCH with %s', async (date) => {
     const response = await request('q1', 'PATCH', { date, revision: 1 });
     expect(response.status).toBe(200);
