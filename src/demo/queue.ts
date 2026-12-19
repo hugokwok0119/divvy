@@ -7,7 +7,7 @@ import { normalizeMerchantName } from '../lib/category';
 import { isDuplicateMatch } from '../lib/duplicates';
 import { canonicalCategory } from '../constants';
 import {
-  validateQueueBulk, validateQueuePatch, validateConfirmBody, validateTxInput,
+  validateQueueBulk, validateQueuePatch, validateConfirmBody, validateConfirmBulk, validateTxInput,
   isPlainObject, expectedRevision, trimmedString, ID_MAX_LEN, MAX_BULK_BATCH,
   type QueueInputLike, type TxInputLike,
 } from '../../worker/lib/validate';
@@ -110,7 +110,7 @@ export function queueRoutes({ state, now, newId, roster, splitRoster }: QueueCon
     const existingIds = new Set(items.filter((item) => state.bootstrap.queue.some((q) => q.id === item.id) || consumed(item.id)).map((item) => item.id));
     const toInsert = items.filter((item) => !existingIds.has(item.id));
     const duplicate = toInsert.map((item, i) => Boolean(item.isDuplicate)
-      || state.bootstrap.transactions.some((t) => isDuplicateMatch(item, t))
+      || [...state.bootstrap.transactions, ...state.archived].some((t) => isDuplicateMatch(item, t))
       || state.bootstrap.queue.some((q) => isDuplicateMatch(item, q))
       || toInsert.slice(0, i).some((sib) => isDuplicateMatch(item, sib)));
     const created = toInsert.map((item, i) => ({ ...queueValues(item), isDuplicate: duplicate[i] ? 1 : 0 }));
@@ -225,6 +225,28 @@ export function queueRoutes({ state, now, newId, roster, splitRoster }: QueueCon
         if (rows.length !== ids.length) conflict();
         deleteRows(rows);
         return json({ deletedIds: ids });
+      },
+    },
+    {
+      // worker/routes/queue.ts confirm-bulk, then scope.ts confirmQueueItems. The retry branch is not mirrored.
+      method: 'POST', pattern: '/api/queue/confirm-bulk', handler: async ({ request }) => {
+        const { items, fields } = validateConfirmBulk(await body(request), roster());
+        if (!items) return json({ error: 'Invalid queue confirmation', fields }, 400);
+        if (items.some((item) => state.bootstrap.queue.find((q) => q.id === item.queueId)?.revision !== item.revision)) {
+          throw new HttpError(409, 'Some expenses changed. Review and approve again.');
+        }
+        for (const item of items) assertOwns(item.transaction); // bulkOwnership
+        // A later row can still fail its custom split check; restore the store so nothing is approved.
+        const saved = { queue: state.bootstrap.queue, transactions: [...state.bootstrap.transactions], events: state.history.length };
+        try {
+          const transactions = items.map((item) => confirmQueueItem(item.queueId, item.transactionId, item.transaction, item.revision));
+          return json({ transactions }, 201);
+        } catch (error) {
+          state.bootstrap.queue = saved.queue;
+          state.bootstrap.transactions = saved.transactions;
+          state.history.length = saved.events;
+          throw error;
+        }
       },
     },
     {

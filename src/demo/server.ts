@@ -1,6 +1,7 @@
 // Pure module: no React, no DOM API, no `?url` assets. The Workers-runtime parity test loads it.
 import type { CycleGroup, Settlement, Transaction } from '../types';
 import { computeSettlement, splitRosterOf } from '../lib/settlement';
+import { isDuplicateMatch } from '../lib/duplicates';
 import type { DemoState, SampleResult } from './types';
 import { queueRoutes } from './queue';
 import { DEMO_REFUSAL, HttpError, json } from './http';
@@ -73,7 +74,14 @@ export function createDemoServer(state: DemoState, samples: SampleResult[], opti
 
   // Every request not listed here is refused.
   const routes: Route[] = [
-    { method: 'GET', pattern: '/api/bootstrap', handler: () => json(state.bootstrap) },
+    {
+      // scope.ts closedCycleMatches, for the flagged Pending rows.
+      method: 'GET', pattern: '/api/bootstrap', handler: () => {
+        const flagged = state.bootstrap.queue.filter((q) => q.isDuplicate);
+        return json({ ...state.bootstrap,
+          duplicateMatches: newestFirst(state.archived).filter((tx) => flagged.some((q) => isDuplicateMatch(q, tx))) });
+      },
+    },
     {
       method: 'GET', pattern: '/api/transactions', handler: ({ url }) =>
         // The client only reads the archive; active and per-cycle listings stay refused.

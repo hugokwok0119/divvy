@@ -72,6 +72,7 @@ function canonicalBootstrap(data: Bootstrap): Bootstrap {
     household: { ...data.household, customCategories },
     transactions: data.transactions.map(canonicalTransaction),
     queue: data.queue.map(canonicalQueueItem),
+    duplicateMatches: data.duplicateMatches?.map(canonicalTransaction),
     categoryPreferences: Object.fromEntries(Object.entries(data.categoryPreferences)
       .map(([merchant, category]) => [merchant, canonicalCategory(category)])),
   };
@@ -152,6 +153,11 @@ function makeApi(headers: () => Record<string, string>) {
       req<Transaction>(`/api/queue/${id}/confirm`, {
         method: 'POST', body: JSON.stringify({ transactionId, transaction, revision }),
       }),
+
+    confirmQueueItems: (items: Array<{ id: string; revision: number; transactionId: string; transaction: unknown }>) =>
+      req<{ transactions: Transaction[] }>('/api/queue/confirm-bulk', {
+        method: 'POST', body: JSON.stringify({ items }),
+      }).then((result) => result.transactions),
 
     cycles: () => req<Array<Cycle & { settlement: Settlement; groups: CycleGroup[] }>>('/api/cycles'),
 

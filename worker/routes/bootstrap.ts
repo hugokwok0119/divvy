@@ -14,6 +14,8 @@ bootstrap.get('/', async (c) => {
     repo.household(), repo.publicMembers(), repo.cards(),
     repo.activeTransactions(), repo.queueItems(), repo.cycles(), repo.categoryPreferences(),
   ]);
+  // Lets a flagged Pending row show its match when that expense is in a closed cycle.
+  const duplicateMatches = await repo.closedCycleMatches(queue.filter((item) => item.isDuplicate));
 
   return c.json({
     me: { memberId: scope.memberId, role: scope.role },
@@ -27,7 +29,7 @@ bootstrap.get('/', async (c) => {
       rentReminder: household.rentReminder === 1,
       rosterConfirmedAt: household.rosterConfirmedAt,
     },
-    members, cards, transactions, queue, cycles,
+    members, cards, transactions, queue, cycles, duplicateMatches,
     categoryPreferences: prefs,
   });
 });

@@ -85,6 +85,21 @@ describe('api client', () => {
 
     await expect(api.deleteQueueItems(['q2', 'q1'], { q2: 1, q1: 1 })).resolves.toEqual(['q2', 'q1']);
   });
+
+  it('confirmQueueItems posts one bulk body and unwraps transactions', async () => {
+    const transaction = { date: '2026-10-01', store: 'Corner Market', amountCents: 1250 };
+    const transactions = [{ id: 't1', store: 'Corner Market' }];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('/api/queue/confirm-bulk');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(init!.body as string)).toEqual({ items: [{ id: 'q1', revision: 1, transactionId: 't1', transaction }] });
+      return new Response(JSON.stringify({ transactions }), { status: 201, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api.confirmQueueItems([{ id: 'q1', revision: 1, transactionId: 't1', transaction }])).resolves.toEqual(transactions);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 

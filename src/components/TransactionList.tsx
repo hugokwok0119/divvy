@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Transaction, QueueItem, QueueItemInput, Member, Card, TxPatch, ClosingSnapshot } from '../types';
+import type { Transaction, QueueItem, QueueItemInput, Member, Card, TxPatch, ClosingSnapshot, Cycle } from '../types';
 import { generateId } from '../constants';
 import { distributeByWeight, splitRosterOf } from '../lib/settlement';
 import { closedCycleCard, formatCents, formatCentsWithSymbol, parseAmountToCents } from '../lib/money';
@@ -25,12 +25,16 @@ import {
   validateDraft,
   rebaseDraft,
   color,
+  matchCycleLabel,
 } from './ledger';
 import type { ExpenseDraft, LedgerRow } from './ledger';
 
 export interface TransactionListProps {
   transactions: Transaction[];
   pendingItems?: QueueItem[];
+  /** Closed-cycle expenses that flagged Pending rows match, with the cycles that name them. */
+  duplicateMatches?: Transaction[];
+  cycles?: Cycle[];
   mode?: 'pending' | 'approved';
   members: Member[];
   cards: Card[];
@@ -53,6 +57,7 @@ export interface TransactionListProps {
   onQueueDelete?: (id: string, revision: number) => Promise<void>;
   onQueueDeleteMany?: (ids: string[], revisions: Record<string, number>) => Promise<void>;
   onApprove?: (item: QueueItem) => Promise<Transaction>;
+  onApproveMany?: (items: QueueItem[]) => Promise<Transaction[]>;
   onReturnToPending?: (item: Transaction, note?: string) => Promise<QueueItem>;
   onChanged?: () => Promise<void>;
   onDraftStateChange?: (state: { dirtyIds: string[]; busyIds: string[] }) => void;
@@ -509,6 +514,7 @@ export default function TransactionList(props: TransactionListProps) {
   const batch = async (
     action: (row: LedgerRow) => Promise<void>,
     target = processed.filter((row) => selected.has(row.item.id)),
+    failedRow?: () => LedgerRow,
   ) => {
     if (locks.current.all || locks.current.ids.size) return;
     locks.current.all = true;
@@ -528,7 +534,7 @@ export default function TransactionList(props: TransactionListProps) {
             error instanceof Error ? error.message : 'Could not complete bulk action.';
           setErrors((current) => ({
             ...current,
-            [row.item.expenseId]: message,
+            [(failedRow?.() ?? row).item.expenseId]: message,
           }));
           setFeedback(message);
           if (error instanceof ApiError && error.status === 409) await props.onChanged?.();
@@ -565,6 +571,36 @@ export default function TransactionList(props: TransactionListProps) {
         setSelected(new Set());
       },
       target.slice(0, 1),
+    );
+  };
+  const approveSelected = async () => {
+    const target = processed.filter((row) => selected.has(row.item.id));
+    // One all-or-nothing request; a 409 reaches batch, which reloads through onChanged.
+    // `failing` names the row whose validation or save threw, so its error shows under it.
+    let failing = target[0];
+    await batch(
+      async () => {
+        // A failed earlier write leaves `writes`, so that row's save below sends its PATCH again and a failure shows under that row.
+        await Promise.allSettled(target.map(row => writes.current.get(row.item.expenseId)));
+        for (const row of target) {
+          failing = row;
+          validateDraft(valuesFor(row), true, draftFrom(draftRef.current[row.item.expenseId]?.base.item ?? row.item));
+        }
+        const savedItems: QueueItem[] = [];
+        for (const row of target) {
+          failing = row;
+          const saved = await save(row);
+          if (saved.kind !== 'pending') throw new Error('Expense is no longer Pending.');
+          savedItems.push(saved.item);
+        }
+        failing = target[0];
+        await props.onApproveMany!(savedItems);
+        target.forEach((row) => clear(row.item.expenseId));
+        setSelected(new Set());
+        setFeedback(`${savedItems.length} ${savedItems.length === 1 ? 'expense' : 'expenses'} approved.`);
+      },
+      target.slice(0, 1),
+      () => failing,
     );
   };
   const stageBulk = (update: (draft: ExpenseDraft) => ExpenseDraft) => {
@@ -954,8 +990,9 @@ export default function TransactionList(props: TransactionListProps) {
               {mode === 'pending' && (
                 <button
                   aria-label="Approve selected" className={button}
-                  disabled={allBusy || busy.size > 0}
-                  onClick={() => void batch(approve)}
+                  title={selected.size > MAX_BULK_BATCH ? `Select ${MAX_BULK_BATCH} rows or fewer` : undefined}
+                  disabled={allBusy || busy.size > 0 || selected.size > MAX_BULK_BATCH}
+                  onClick={() => void (props.onApproveMany ? approveSelected() : batch(approve))}
                 >
                   Approve
                 </button>
@@ -995,7 +1032,8 @@ export default function TransactionList(props: TransactionListProps) {
               const draft = readOnly ? draftFrom(item) : drafts[item.expenseId]?.values ?? draftFrom(item);
               const disabled = allBusy || busy.has(item.expenseId), hasDraft = dirty(row), record = drafts[item.expenseId];
               const conflict = !!record && record.base.item.revision !== item.revision && !disabled && !saving.has(item.expenseId);
-              const match = row.kind === 'pending' && row.item.isDuplicate ? findMatchingTransaction(row.item, transactions) : null;
+              const match = row.kind === 'pending' && row.item.isDuplicate ? findMatchingTransaction(row.item, [...transactions, ...(props.duplicateMatches ?? [])]) : null;
+              const matchCycle = match && matchCycleLabel(match, props.cycles ?? []);
               const change = (key: keyof ExpenseDraft, value: string) => edit(row, (current) => ({ ...current, [key]: value }));
               return <li key={item.id} className={`ledger-entry ${selected.has(item.id) ? 'bg-blue-50/50' : ''}`} style={{ borderLeftColor: rowColor(draft) }}>
                 <div className="ledger-grid">
@@ -1026,7 +1064,7 @@ export default function TransactionList(props: TransactionListProps) {
                 {item.reviewNote !== null && <p className="ledger-note ledger-review-note text-amber-800">Review note: {item.reviewNote || '(cleared)'}</p>}
                 {row.kind === 'pending' && !!row.item.isDuplicate && <details className="ledger-duplicate">
                   <summary>Potential duplicate · compare before approving</summary>
-                  <div className="space-y-2 pt-2">{match && <p>Matches existing: {match.store} · {formatCentsWithSymbol(match.amountCents)} · {match.date} · {members.find((m) => m.id === match.payerId)?.displayName ?? 'Unknown payer'} · {cards.find((c) => c.id === match.cardId)?.name ?? match.cardNameSnapshot ?? 'No card'}</p>}
+                  <div className="space-y-2 pt-2">{match && <p>Matches existing{matchCycle && ` in ${matchCycle}`}: {match.store} · {formatCentsWithSymbol(match.amountCents)} · {match.date} · {members.find((m) => m.id === match.payerId)?.displayName ?? 'Unknown payer'} · {cards.find((c) => c.id === match.cardId)?.name ?? match.cardNameSnapshot ?? 'No card'}</p>}
                     <div className="flex gap-2"><button className={button} disabled={disabled || readOnly} onClick={() => void execute(row, async () => { const saved = await save(row); if (saved.kind === 'pending') await props.onQueueUpdate?.(item.id, { isDuplicate: false }, saved.item.revision); clear(item.expenseId); })}>Keep both</button><button className={button} disabled={disabled || readOnly} onClick={event => { deleteTrigger.current = event.currentTarget; setDeleteId(item.expenseId); }}>Remove duplicate</button></div>
                   </div>
                 </details>}

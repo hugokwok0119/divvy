@@ -111,6 +111,52 @@ describe('insertQueueItemsBulk', () => {
   });
 });
 
+describe('duplicates in closed cycles', () => {
+  const tx = (id: string, date: string) => ({
+    id, date, store: 'Quillfern Market', amountCents: 2565,
+    category: 'Groceries', payerId: 'm1', cardId: null, splitType: 'equal' as const, splitRule: null,
+  });
+
+  beforeEach(async () => {
+    await repo().insertTransaction(tx('tx-closed', '2024-06-09'));
+    await repo().closeCycle('cy-closed', ['tx-closed'], { 'tx-closed': 1 });
+    await repo().insertTransaction(tx('tx-settled', '2024-05-01'));
+    await repo().closeCycle('cy-settled', ['tx-settled'], { 'tx-settled': 1 });
+    await repo().settleCycle('cy-settled');
+  });
+
+  it('flags a row that matches an expense in a closed cycle', async () => {
+    const result = await repo().insertQueueItemsBulk([row({ id: 'q1', date: '2024-06-11' })]);
+    expect(result.duplicate).toBe(1);
+  });
+
+  it('flags a row that matches an expense in a settled cycle', async () => {
+    const result = await repo().insertQueueItemsBulk([row({ id: 'q1', date: '2024-04-28' })]);
+    expect(result.duplicate).toBe(1);
+  });
+
+  it('does not flag a row more than three days from the closed-cycle expense', async () => {
+    const result = await repo().insertQueueItemsBulk([row({ id: 'q1', date: '2024-06-13' })]);
+    expect(result.duplicate).toBe(0);
+  });
+
+  it('ignores a deleted closed-cycle expense', async () => {
+    await env.DB.exec("UPDATE transactions SET deleted_at = 1 WHERE id = 'tx-closed'");
+    const result = await repo().insertQueueItemsBulk([row({ id: 'q1' })]);
+    expect(result.duplicate).toBe(0);
+  });
+
+  it('lists the closed-cycle expenses that flagged rows match', async () => {
+    await repo().insertQueueItemsBulk([row({ id: 'q1' }), row({ id: 'q2', store: 'Uber', date: '2024-05-01' })]);
+    const matches = await repo().closedCycleMatches(await repo().queueItems());
+    expect(matches.map((m) => [m.id, m.cycleId])).toEqual([['tx-closed', 'cy-closed']]);
+  });
+
+  it('runs no query when nothing is flagged', async () => {
+    expect(await repo().closedCycleMatches([])).toEqual([]);
+  });
+});
+
 describe('deleteQueueItems', () => {
   it('deletes only selected rows and preserves request order', async () => {
     await repo().insertQueueItemsBulk([

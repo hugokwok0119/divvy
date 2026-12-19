@@ -1,7 +1,7 @@
-import type { QueueItem, Transaction, QueueItemInput, SplitRule, TxPatch, ExpenseHistoryEvent } from '../types';
-import { formatCents, formatCentsWithSymbol, parseAmountToCents, MAX_AMOUNT_CENTS } from '../lib/money';
+import type { Cycle, QueueItem, Transaction, QueueItemInput, SplitRule, TxPatch, ExpenseHistoryEvent } from '../types';
+import { closedDateOf, formatCents, formatCentsWithSymbol, parseAmountToCents, MAX_AMOUNT_CENTS } from '../lib/money';
 import { canNormalizePercentages, customPercentagesError, formatPercentage, sameSplitRule } from '../lib/percentages';
-import { normalizeMerchantName } from '../lib/category';
+import { isDuplicateMatch } from '../lib/duplicates';
 
 export type LedgerRow =
   { kind: 'pending'; item: QueueItem } | { kind: 'approved'; item: Transaction };
@@ -182,25 +182,20 @@ export function visibleExpenseHistory(events: ExpenseHistoryEvent[]) {
     return approved && event.eventType !== 'imported';
   });
 }
-/** Advisory comparison only; the server decides whether a saved row is flagged. */
+/** Advisory comparison only; the server decides whether a saved row is flagged, by the same rule. */
 export function findMatchingTransaction(
   item: QueueItem,
   transactions: Transaction[],
 ): Transaction | null {
-  if (item.amountCents === null || !item.date || !normalizeMerchantName(item.store ?? ''))
-    return null;
-  return (
-    transactions.find(
-      (t) =>
-        t.expenseId !== item.expenseId &&
-        t.amountCents === item.amountCents &&
-        normalizeMerchantName(t.store) === normalizeMerchantName(item.store ?? '') &&
-        Math.abs(new Date(item.date!).getTime() - new Date(t.date).getTime()) <=
-          3 * 24 * 60 * 60 * 1000 &&
-        (!item.payerId || t.payerId === item.payerId) &&
-        (!item.cardId || t.cardId === item.cardId),
-    ) ?? null
-  );
+  return transactions.find((t) => t.expenseId !== item.expenseId && isDuplicateMatch(item, t)) ?? null;
+}
+
+/** The closed cycle a duplicate's match sits in, for "Matches existing in …"; null for the open cycle. */
+export function matchCycleLabel(match: Transaction, cycles: Cycle[]): string | null {
+  if (match.cycleId === null) return null;
+  const cycle = cycles.find((cy) => cy.id === match.cycleId);
+  if (!cycle) return 'a closed cycle';
+  return `${cycle.name ?? `the cycle closed ${closedDateOf(cycle.closedAt)}`} (${cycle.status})`;
 }
 
 const palette = [

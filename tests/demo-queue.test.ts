@@ -307,4 +307,30 @@ describe('demo approvals', () => {
     expect(state.bootstrap.transactions.map((t) => t.id)).toEqual(expect.arrayContaining(['tx_s0', 'tx_s2']));
     expect(state.bootstrap.queue.map((q) => q.id)).toContain(body.created[1].id);
   });
+
+  it('confirm-bulk approves both rows and leaves Pending empty', async () => {
+    const { state, server } = setup();
+    state.bootstrap.queue = [];
+    const { body } = await importRows(server, 'b', sampleRows('sample-b1').slice(0, 2));
+    const events = state.history.length;
+    const items = (revisions: number[]) => body.created.map((row, i) => ({ id: row.id, revision: revisions[i],
+      transactionId: `tx_b${i}`, transaction: txBody(row, row.id, 'equal', null) }));
+    let res = await send(server, 'POST', '/api/queue/confirm-bulk', { items: items([1, 2]) });
+    expect([res.status, await res.json()]).toEqual([409, { error: 'Some expenses changed. Review and approve again.' }]);
+    const badSplit = items([1, 1]);
+    badSplit[1].transaction = txBody(body.created[1], body.created[1].id, 'custom', { percentages: { mem_alex: 60, mem_sam: 30 } });
+    res = await send(server, 'POST', '/api/queue/confirm-bulk', { items: badSplit });
+    expect([res.status, await res.json()]).toEqual([400, { error: 'Custom percentages must total 100%.' }]);
+    expect(state.bootstrap.queue).toHaveLength(2);
+    expect(state.history).toHaveLength(events);
+
+    res = await send(server, 'POST', '/api/queue/confirm-bulk', { items: items([1, 1]) });
+    expect(res.status).toBe(201);
+    const { transactions } = await res.json() as { transactions: Transaction[] };
+    expect(transactions.map((t) => [t.id, t.expenseId, t.revision])).toEqual(
+      body.created.map((row, i) => [`tx_b${i}`, row.expenseId, 2]));
+    expect(state.bootstrap.queue).toEqual([]);
+    expect(state.history.slice(events).map((e) => [e.eventType, e.expenseId]))
+      .toEqual(body.created.map((row) => ['approved', row.expenseId]));
+  });
 });

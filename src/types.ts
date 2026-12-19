@@ -147,6 +147,8 @@ export interface Bootstrap {
   queue: QueueItem[];
   cycles: Cycle[];
   categoryPreferences: Record<string, string>;
+  /** Closed-cycle expenses that flagged Pending rows match; the server computes it for each request. */
+  duplicateMatches?: Transaction[];
 }
 
 /** One group the signed-in account belongs to, as `GET /api/groups` lists it. */
