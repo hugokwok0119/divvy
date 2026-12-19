@@ -72,6 +72,7 @@ function canonicalBootstrap(data: Bootstrap): Bootstrap {
     household: { ...data.household, customCategories },
     transactions: data.transactions.map(canonicalTransaction),
     queue: data.queue.map(canonicalQueueItem),
+    duplicateMatches: data.duplicateMatches?.map(canonicalTransaction),
     categoryPreferences: Object.fromEntries(Object.entries(data.categoryPreferences)
       .map(([merchant, category]) => [merchant, canonicalCategory(category)])),
   };

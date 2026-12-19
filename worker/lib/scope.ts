@@ -6,7 +6,7 @@
  * write goes through the ScopedRepository returned by requireScope(), which
  * always filters on householdId.
  */
-import { getTableColumns, eq, and, inArray, isNull, isNotNull, asc, desc, sql, type SQL } from 'drizzle-orm';
+import { getTableColumns, eq, and, inArray, isNull, isNotNull, gte, lte, asc, desc, sql, type SQL } from 'drizzle-orm';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { HTTPException } from 'hono/http-exception';
 import type { Context } from 'hono';
@@ -24,7 +24,7 @@ import type { Env } from '../index';
 import { computeShares, computeSettlement, splitRosterOf, type SplitType, type SplitRule, type Settlement } from '../../src/lib/settlement';
 import { canNormalizePercentages, customPercentagesError, sameSplitRule } from '../../src/lib/percentages';
 import { normalizeMerchantName } from '../../src/lib/category';
-import { isDuplicateMatch } from '../../src/lib/duplicates';
+import { isDuplicateMatch, DUPLICATE_WINDOW_MS, type DuplicateCandidate } from '../../src/lib/duplicates';
 import { canonicalCategory } from '../../src/constants';
 import { closedCycleCard } from '../../src/lib/money';
 import { todayIn } from '../../src/lib/reminders';
@@ -210,6 +210,24 @@ export class ScopedRepository {
       isNull(transactions.cycleId),
       isNull(transactions.deletedAt),
     )).orderBy(desc(transactions.date));
+  }
+
+  /**
+   * Expenses in closed or settled cycles that any of these rows duplicates.
+   * One query, limited to the rows' dates widened by the duplicate window.
+   */
+  async closedCycleMatches(rows: DuplicateCandidate[]) {
+    const times = rows.flatMap((row) => row.date ? [new Date(row.date).getTime()] : []).filter(Number.isFinite);
+    if (times.length === 0) return [];
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const candidates = await this.db.select().from(transactions).where(and(
+      eq(transactions.householdId, this.householdId),
+      isNotNull(transactions.cycleId),
+      isNull(transactions.deletedAt),
+      gte(transactions.date, day(Math.min(...times) - DUPLICATE_WINDOW_MS)),
+      lte(transactions.date, day(Math.max(...times) + DUPLICATE_WINDOW_MS)),
+    )).orderBy(desc(transactions.date));
+    return candidates.filter((tx) => rows.some((row) => isDuplicateMatch(row, tx)));
   }
 
   async archivedTransactions() {
@@ -859,9 +877,10 @@ export class ScopedRepository {
    * a partial import.
    *
    * Duplicate *content* (not id) is advisory: a row matching an active
-   * transaction, an existing queue row, or an earlier row in this same
-   * upload is still inserted, just flagged `isDuplicate` — never silently
-   * dropped, per the "keep both" requirement. The match itself is exact
+   * transaction, an expense in a closed or settled cycle, an existing queue
+   * row, or an earlier row in this same upload is still inserted, just
+   * flagged `isDuplicate` — never silently dropped, per the "keep both"
+   * requirement. The match itself is exact
    * signed amount + normalized merchant name + date within
    * DUPLICATE_WINDOW_MS; if both sides name a payer or card that disagree,
    * the row is not considered a match (reduces false positives across
@@ -880,10 +899,11 @@ export class ScopedRepository {
     // or belongs to another household.
     await this.bulkOwnership(items);
 
-    const [existingRows, activeTx, queueRows] = await Promise.all([
+    const [existingRows, activeTx, closedTx, queueRows] = await Promise.all([
       this.db.select().from(queueTable)
         .where(and(eq(queueTable.householdId, this.householdId), sql`${queueTable.id} in (select value from json_each(${JSON.stringify(ids)}))`)),
       this.activeTransactions(),
+      this.closedCycleMatches(items),
       this.queueItems(),
     ]);
     const existingIds = new Set([...existingRows.map((r) => r.id), ...await this.consumedInputIds(ids, 'pending')]);
@@ -891,7 +911,7 @@ export class ScopedRepository {
 
     const duplicateOf = new Map<string, boolean>();
     toInsert.forEach((item, i) => {
-      const matchesTx = activeTx.some((t) => isDuplicateMatch(item, t));
+      const matchesTx = [...activeTx, ...closedTx].some((t) => isDuplicateMatch(item, t));
       const matchesQueue = queueRows.some((q) => isDuplicateMatch(item, q));
       const matchesSibling = toInsert.slice(0, i).some((sib) => isDuplicateMatch(item, sib));
       duplicateOf.set(item.id, Boolean(item.isDuplicate) || matchesTx || matchesQueue || matchesSibling);
