@@ -15,6 +15,9 @@ export function createAuth(env: Env) {
       },
     },
     advanced: {
+      // Each request builds its own auth instance, so this check would read the whole schema every time.
+      // tests/worker/auth-hook.test.ts runs it against the migrations instead.
+      database: { validateSchema: false },
       defaultCookieAttributes: {
         httpOnly: true,
         secure: true,
