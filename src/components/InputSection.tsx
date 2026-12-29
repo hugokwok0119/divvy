@@ -259,7 +259,6 @@ const InputSection: React.FC<InputSectionProps> = ({
         setFileProgress({ current: index + 1, total: files.length, name: file.name });
         // Sequential processing keeps AI quota predictable and lets each PDF
         // reconcile against its own statement total.
-        // eslint-disable-next-line no-await-in-loop
         const summary = isCsvFile(file)
           ? await importCsvFile(file)
           : await importImageFile(file, controller.signal);

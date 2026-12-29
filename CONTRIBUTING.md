@@ -39,6 +39,7 @@ the build and a secrets scan on every pull request:
 
 ```bash
 npx vitest run tests/money.test.ts
+npm run lint
 ```
 
 The worker tests use an in-memory D1 database. No test touches a real Cloudflare database.

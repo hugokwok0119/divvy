@@ -24,6 +24,14 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 // this every test fails with "no such table".
 export default defineConfig({
   test: {
+    // Istanbul, because V8 coverage does not run inside the Workers pool.
+    coverage: {
+      provider: 'istanbul',
+      include: ['src/**/*.{ts,tsx}', 'worker/**/*.ts'],
+      reporter: ['text-summary'],
+      // Just under the level on 2026-12-29. Raise these when coverage rises.
+      thresholds: { statements: 52, branches: 48, functions: 44, lines: 55 },
+    },
     projects: [
       {
         test: {

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { Transaction, QueueItem, QueueItemInput, Member, Card, TxPatch, ClosingSnapshot, Cycle } from '../types';
 import { generateId } from '../constants';
 import { distributeByWeight, splitRosterOf } from '../lib/settlement';
-import { closedCycleCard, formatCents, formatCentsWithSymbol, parseAmountToCents } from '../lib/money';
+import { closedCycleCard, formatCentsWithSymbol, parseAmountToCents } from '../lib/money';
 import { dateOutOfRangeMessage, isDateInRange, presentFilterValues } from '../lib/filters';
 import { api, ApiError } from '../lib/api';
 import { amountWeightsError, customPercentagesError, formatPercentage, parsePercentageDraft, percentagesFromAmounts } from '../lib/percentages';
@@ -1037,7 +1037,7 @@ export default function TransactionList(props: TransactionListProps) {
               const change = (key: keyof ExpenseDraft, value: string) => edit(row, (current) => ({ ...current, [key]: value }));
               return <li key={item.id} className={`ledger-entry ${selected.has(item.id) ? 'bg-blue-50/50' : ''}`} style={{ borderLeftColor: rowColor(draft) }}>
                 <div className="ledger-grid">
-                  <div className="ledger-pick">{!readOnly && <input type="checkbox" aria-label={`Select ${item.store || 'review item'}`} checked={selected.has(item.id)} disabled={disabled} onChange={(e) => setSelected((current) => { const next = new Set(current); e.target.checked ? next.add(item.id) : next.delete(item.id); return next; })} />}</div>
+                  <div className="ledger-pick">{!readOnly && <input type="checkbox" aria-label={`Select ${item.store || 'review item'}`} checked={selected.has(item.id)} disabled={disabled} onChange={(e) => setSelected((current) => { const next = new Set(current); if (e.target.checked) next.add(item.id); else next.delete(item.id); return next; })} />}</div>
                   {readOnly ? <span className="ledger-date">{draft.date || 'Not set'}</span> : (<input className="ledger-date ledger-field" aria-label="Date" type="date" value={draft.date} readOnly={readOnly} disabled={disabled} onChange={(e) => change('date', e.target.value)} onBlur={() => complete(row)} />)}
                   <div className="ledger-store-cell">
                   {readOnly ? <span className="ledger-store">{draft.store || 'Not set'}</span> : (<input className="ledger-store ledger-field" aria-label="Store" placeholder="Store required" value={draft.store} readOnly={readOnly} disabled={disabled} onChange={(e) => change('store', e.target.value)} onBlur={() => complete(row)} />)}

@@ -32,6 +32,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - run: npm run build
-      - run: npx vitest run
+      - run: npx vitest run --coverage
       - run: python3 -m unittest discover -s scripts/statement-eval -p 'test_*.py'
