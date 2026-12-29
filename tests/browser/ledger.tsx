@@ -108,7 +108,7 @@ async function wait(test: () => boolean, message: string) {
   throw new Error(message);
 }
 async function mount(options: { member?: boolean; legacy?: boolean; settled?: boolean; allocation?: Record<string, number>; third?: boolean; archived?: boolean; pendingComplete?: boolean; returned?: boolean; sitOut?: boolean; shares?: Record<string, number> } = {}) {
-  let stored = structuredClone(initial);
+  const stored = structuredClone(initial);
   if (options.pendingComplete || options.returned) stored.queue[0] = { ...pending, date: approved.date, store: approved.store,
     amountCents: approved.amountCents, category: approved.category, payerId: approved.payerId, splitType: 'equal',
     hasBeenApproved: !!options.returned, lastEditedAt: options.returned ? 1 : null, editedByName: options.returned ? 'Sam' : null };

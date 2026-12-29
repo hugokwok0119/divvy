@@ -27,7 +27,7 @@ export function distributeByWeight(amountCents: number, weights: Record<MemberId
 
   const exact = ids.map((id) => (abs * weights[id]) / totalWeight);
   const base = exact.map(Math.floor);
-  let remainder = abs - base.reduce((a, b) => a + b, 0);
+  const remainder = abs - base.reduce((a, b) => a + b, 0);
 
   const order = ids
     .map((id, i) => ({ i, id, frac: exact[i] - base[i] }))
