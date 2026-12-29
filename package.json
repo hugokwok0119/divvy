@@ -5,18 +5,18 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "lint": "eslint src worker tests scripts --max-warnings 7",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply divvy --local",
     "db:migrate:remote": "wrangler d1 migrations apply divvy --remote",
     "seed:local": "node scripts/seed-demo.ts --target local",
-    "seed:staging": "node scripts/seed-demo.ts --target staging"
+    "seed:staging": "node scripts/seed-demo.ts --target staging",
+    "lint": "eslint src worker tests scripts --max-warnings 7"
   },
   "dependencies": {
-    "better-auth": "^1.6.28",
+    "better-auth": "^1.7.32",
     "drizzle-orm": "^0.45.2",
-    "hono": "^4.13.2",
+    "hono": "^4.13.28",
     "html-to-image": "^1.11.13",
     "lucide-react": "^0.562.0",
     "react": "^19.2.3",
@@ -30,7 +30,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "@vitest/coverage-istanbul": "^4.1.10",
+    "@vitest/coverage-istanbul": "^4.1.12",
     "drizzle-kit": "^0.31.10",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
@@ -38,8 +38,11 @@
     "tsx": "^4.19.0",
     "typescript": "~5.8.2",
     "typescript-eslint": "^8.79.0",
-    "vite": "^6.2.0",
-    "vitest": "^4.1.0",
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12",
     "wrangler": "^4.123.0"
+  },
+  "overrides": {
+    "zod": "^4.6.6"
   }
 }
